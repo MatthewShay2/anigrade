@@ -1,11 +1,11 @@
 // Adds real cover art (and optionally more titles) from AniList.
 //   DATABASE_URL=... node import-anilist.js covers     fill poster_url for titles already in your database
-//   DATABASE_URL=... node import-anilist.js top 50     import the 50 most popular titles (max 50 per run)
+//   DATABASE_URL=... node import-anilist.js top 1000   import the 1000 most popular titles (up to 5000)
 // Needs Node 18+ and network access. Cover images stay hosted by AniList; the database stores only their URLs.
 const { Pool } = require("pg");
 const db = new Pool({ connectionString: process.env.DATABASE_URL });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const FIELDS = "id title { romaji english } seasonYear episodes genres description(asHtml: false) coverImage { large }";
+const FIELDS = "id title { romaji english } seasonYear episodes genres description(asHtml: false) coverImage { large } popularity";
 const clean = (t) => (t || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
 
 async function gql(query, variables) {
@@ -35,21 +35,39 @@ async function covers() {
   }
 }
 
+const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+async function save(m) {
+  const title = m.title.english || m.title.romaji;
+  if (!m.id || !title) return false;
+  const names = [norm(m.title.english), norm(m.title.romaji)].filter(Boolean);
+  // A title we already have (matched by name) gets its details filled in instead of being added twice.
+  const up = await db.query(
+    `update anime set alt_title=coalesce(alt_title,$1), popularity=coalesce(popularity,$2), poster_url=coalesce(poster_url,$3)
+     where id=$4 or regexp_replace(lower(title),'[^a-z0-9]','','g') = any($5::text[])`,
+    [m.title.romaji, m.popularity, m.coverImage.large, m.id, names]);
+  if (up.rowCount) return false;
+  await db.query(
+    "insert into anime(id,title,alt_title,year,episodes,genres,synopsis,poster_url,popularity) values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (id) do nothing",
+    [m.id, title, m.title.romaji, m.seasonYear, m.episodes || 1, m.genres, clean(m.description), m.coverImage.large, m.popularity]);
+  return true;
+}
+
+// Imports the most popular titles, 50 per request, up to n (max 5000).
 async function top(n) {
-  const { Page } = await gql(`query($n:Int){ Page(perPage:$n){ media(type:ANIME, sort:POPULARITY_DESC){ ${FIELDS} } } }`, { n });
-  for (const m of Page.media) {
-    const r = await db.query(
-      `insert into anime(id,title,year,episodes,genres,synopsis,poster_url) values($1,$2,$3,$4,$5,$6,$7)
-       on conflict (id) do nothing`,
-      [m.id, m.title.english || m.title.romaji, m.seasonYear, m.episodes || 1, m.genres, clean(m.description), m.coverImage.large]);
-    console.log(r.rowCount ? "added:" : "kept existing id:", m.id, m.title.english || m.title.romaji);
+  let added = 0;
+  for (let page = 1; (page - 1) * 50 < n; page++) {
+    const { Page } = await gql(`query($p:Int){ Page(page:$p, perPage:50){ pageInfo{ hasNextPage } media(type:ANIME, sort:POPULARITY_DESC){ ${FIELDS} } } }`, { p: page });
+    for (const m of Page.media) if (await save(m)) added++;
+    console.log("page", page, "done, added so far:", added);
+    if (!Page.pageInfo.hasNextPage) break;
+    await sleep(1200); // stay under AniList's rate limit
   }
 }
 
 (async () => {
   const [mode, arg] = process.argv.slice(2);
   if (mode === "covers") await covers();
-  else if (mode === "top") await top(Math.min(+arg || 50, 50));
+  else if (mode === "top") await top(Math.min(+arg || 1000, 5000));
   else console.log("Usage: node import-anilist.js covers | top <n>");
   await db.end();
 })().catch((e) => { console.error(e.message); process.exit(1); });

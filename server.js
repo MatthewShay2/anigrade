@@ -188,12 +188,56 @@ app.get("/users/:id", auth, wrap(async (req, res) => {
 }));
 
 // --- Catalog with community score ---
+// --- Catalog: search finds anything. Titles we do not have yet are looked up on AniList and saved. ---
+const norm = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const ANILIST_FIELDS = "id title { romaji english } seasonYear episodes genres description(asHtml: false) coverImage { large } popularity";
+async function saveMedia(m) {
+  const title = m.title.english || m.title.romaji;
+  if (!m.id || !title) return;
+  const names = [norm(m.title.english), norm(m.title.romaji)].filter(Boolean);
+  // Same title already here (for example one of the starter titles)? Fill in its details instead of adding a duplicate.
+  const up = await db.query(
+    `update anime set alt_title=coalesce(alt_title,$1), popularity=coalesce(popularity,$2), poster_url=coalesce(poster_url,$3)
+     where id=$4 or regexp_replace(lower(title),'[^a-z0-9]','','g') = any($5::text[])`,
+    [m.title.romaji, m.popularity, m.coverImage && m.coverImage.large, m.id, names]);
+  if (up.rowCount) return;
+  const desc = (m.description || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
+  await db.query(
+    "insert into anime(id,title,alt_title,year,episodes,genres,synopsis,poster_url,popularity) values($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (id) do nothing",
+    [m.id, title, m.title.romaji, m.seasonYear, m.episodes || 1, m.genres || [], desc, m.coverImage && m.coverImage.large, m.popularity]);
+}
+const lookedUp = new Map(); // search text -> time, so the same search does not hit AniList again for 10 minutes
+async function searchAniList(q) {
+  const key = q.toLowerCase(), now = Date.now();
+  if (now - (lookedUp.get(key) || 0) < 600000) return;
+  if (lookedUp.size > 500) lookedUp.clear();
+  lookedUp.set(key, now);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 4000);
+  try {
+    const res = await fetch("https://graphql.anilist.co", { method: "POST", signal: ctl.signal,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query: `query($s:String){ Page(perPage:10){ media(search:$s, type:ANIME, sort:SEARCH_MATCH){ ${ANILIST_FIELDS} } } }`, variables: { s: q } }) });
+    if (!res.ok) return;
+    const json = await res.json();
+    for (const m of (json.data && json.data.Page.media) || []) await saveMedia(m);
+  } catch { /* AniList slow or down: just show what we already have */ } finally { clearTimeout(timer); }
+}
+const LIST_SQL = `select a.*, round(avg(r.score)::numeric,1) as avg_score, count(r.*)::int as n
+  from anime a left join ratings r on r.anime_id=a.id
+  where ($1::text is null or strpos(lower(a.title),lower($1))>0 or strpos(lower(coalesce(a.alt_title,'')),lower($1))>0)
+    and ($2::text is null or $2 = any(a.genres))
+    and ($3::int[] is null or a.id = any($3))
+  group by a.id order by n desc, a.popularity desc nulls last, a.id limit $4 offset $5`;
+// GET /anime?q=text  |  ?genre=Action  |  ?ids=1,2,3  |  &limit=&offset=
 app.get("/anime", wrap(async (req, res) => {
-  const { rows } = await db.query(
-    `select a.*, round(avg(r.score)::numeric,1) as avg_score, count(r.*)::int as n
-     from anime a left join ratings r on r.anime_id=a.id
-     where ($1::text is null or a.title ilike '%'||$1||'%')
-     group by a.id order by avg_score desc nulls last limit 50`, [req.query.q || null]);
+  const q = String(req.query.q || "").trim().slice(0, 80) || null;
+  const genre = String(req.query.genre || "").slice(0, 40) || null;
+  const ids = req.query.ids ? String(req.query.ids).split(",").map(Number).filter(Number.isInteger).slice(0, 300) : null;
+  if (ids && !ids.length) return res.json([]);
+  const limit = ids ? 300 : Math.min(+req.query.limit || 100, 100), offset = ids ? 0 : Math.max(+req.query.offset || 0, 0);
+  const run = () => db.query(LIST_SQL, [q, genre, ids, limit, offset]);
+  let { rows } = await run();
+  if (q && q.length >= 2 && rows.length < 8) { await searchAniList(q); rows = (await run()).rows; }
   res.json(rows);
 }));
 
@@ -310,9 +354,10 @@ async function setup() {
     if (!fs.existsSync(path.join(__dirname, f))) console.error("MISSING FILE: " + f + " (upload it next to server.js)");
   const { rows } = await db.query("select to_regclass('public.users') as t");
   if (rows[0].t) {
-    // Existing database: fetch covers again if an earlier attempt never worked.
-    const c = await db.query("select count(*)::int as n from anime where poster_url is not null");
-    return c.rows[0].n === 0;
+    // Existing database: add the catalog columns if they are new, and fill the catalog if it is still small.
+    await db.query("alter table anime add column if not exists alt_title text; alter table anime add column if not exists popularity int");
+    const c = await db.query("select count(*)::int as n from anime");
+    return c.rows[0].n < 500;
   }
   await db.query(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
   await db.query(fs.readFileSync(path.join(__dirname, "seed.sql"), "utf8"));
@@ -321,7 +366,7 @@ async function setup() {
 }
 function importCovers() {
   const { execFile } = require("child_process"), run = (args) => new Promise((r) => execFile(process.execPath, ["import-anilist.js", ...args], { cwd: __dirname, env: process.env, timeout: 600000 }, (e, out) => { console.log(out || (e && e.message)); r(); }));
-  run(["top", "50"]).then(() => run(["covers"])); // best effort: the app works without covers
+  run(["top", "1000"]).then(() => run(["covers"])); // best effort: the app works without covers
 }
 setup().then((fresh) => {
   app.listen(process.env.PORT || 3000, () => console.log("AniGrade API running"));

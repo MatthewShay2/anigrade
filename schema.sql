@@ -15,7 +15,9 @@ create table anime (
   episodes int,
   genres text[] not null default '{}',
   synopsis text,
-  poster_url text
+  poster_url text,
+  alt_title text,                -- the romaji title, so both spellings are searchable
+  popularity int                 -- AniList popularity, used to rank browsing
 );
 create table ratings (
   user_id int not null references users on delete cascade,
