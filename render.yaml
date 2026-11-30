@@ -1,0 +1,23 @@
+# One-click setup for Render (render.com): a web service plus a Postgres database, already wired together.
+# Dashboard: New > Blueprint > pick your GitHub repo. Render reads this file.
+databases:
+  - name: anigrade-db
+    plan: free            # free databases expire after 30 days; switch to a paid plan before then (see README)
+
+services:
+  - type: web
+    name: anigrade
+    runtime: node
+    plan: free            # free services sleep after 15 minutes idle; use "starter" to keep it awake
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: anigrade-db, property: connectionString }
+      - key: JWT_SECRET
+        generateValue: true
+      - key: STRIPE_SECRET_KEY
+        sync: false       # you paste this in later, when you are ready to take payments
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
