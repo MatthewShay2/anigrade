@@ -132,6 +132,12 @@ try{S.likes=JSON.parse((localStorage.getItem("anigrade-likes")||localStorage.get
 /* save() is defined in the API layer below */
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
 function bg(a){return a.img?'url('+esc(a.img)+') center/cover,':''}
+function mapA(a){return{id:a.id,t:a.title,al:a.alt_title||"",y:a.year||"",g:a.genres||[],e:a.episodes||1,c:cols(a.id),a:+a.avg_score||0,n:a.n||0,d:a.synopsis||"",img:a.poster_url||""}}
+function mergeA(rows){var add=0;(rows||[]).forEach(function(a){if(!by(a.id)){A.push(mapA(a));add++}});return add}
+function ensure(ids){var seen={},miss=[];ids.forEach(function(i){i=+i;if(i&&!seen[i]&&!by(i)){seen[i]=1;miss.push(i)}});if(!miss.length)return Promise.resolve();var parts=[];for(var k=0;k<miss.length;k+=300)parts.push(miss.slice(k,k+300));return Promise.all(parts.map(function(p){return api("GET","/anime?ids="+p.join(",")).then(mergeA).catch(function(){})}))}
+var qT;
+function refreshBrowse(){var el=document.getElementById("q"),p=el?el.selectionStart:0;render();var q=document.getElementById("q");if(q){q.focus();q.setSelectionRange(p,p)}}
+function searchServer(){var t=S.q.trim();if(t.length<2)return;api("GET","/anime?q="+encodeURIComponent(t)).then(function(rows){if(S.q.trim()!==t)return;if(mergeA(rows)&&S.tab==="browse")refreshBrowse()}).catch(function(){})}
 function by(id){return A.filter(function(a){return a.id===id})[0]}
 function avg(a){var m=S.r[a.id];return m?((a.a*a.n+m.s)/(a.n+1)):a.a}
 function ago(h){return h<1?"just now":h<24?Math.round(h)+"h ago":Math.round(h/24)+"d ago"}
@@ -155,8 +161,8 @@ function hero(a,x){return '<button class="hero" data-open="'+a.id+'" aria-label=
 function browse(){
 var gs=["All"];A.forEach(function(a){a.g.forEach(function(g){if(gs.indexOf(g)<0)gs.push(g)})});
 var q=S.q.toLowerCase();
-var list=A.filter(function(a){return(S.g==="All"||a.g.indexOf(S.g)>=0)&&a.t.toLowerCase().indexOf(q)>=0}).sort(S.so==="az"?function(a,b){return a.t<b.t?-1:1}:S.so==="top"?function(a,b){return avg(b)-avg(a)}:function(a,b){return b.y-a.y||avg(b)-avg(a)});
-return '<div class="tools"><input id="q" type="search" placeholder="Search titles" aria-label="Search titles" value="'+esc(S.q)+'"></div><div class="chips" style="margin-bottom:16px">'+gs.map(function(g){return '<button class="chip" data-g="'+esc(g)+'" aria-pressed="'+(S.g===g)+'">'+g+'</button>'}).join("")+'</div><div class="chips" style="margin:-4px 0 16px" role="group" aria-label="Sort titles">'+[["new","Newest"],["top","Top rated"],["az","A to Z"]].map(function(o){return '<button class="chip" data-so="'+o[0]+'" aria-pressed="'+(S.so===o[0])+'">'+o[1]+'</button>'}).join("")+'</div>'+(grid(list)||'<p class="empty">No titles match. Clear the search or pick another genre.</p>')}
+var list=A.filter(function(a){return(S.g==="All"||a.g.indexOf(S.g)>=0)&&(a.t+" "+(a.al||"")).toLowerCase().indexOf(q)>=0}).sort(S.so==="az"?function(a,b){return a.t<b.t?-1:1}:S.so==="top"?function(a,b){return avg(b)-avg(a)}:function(a,b){return b.y-a.y||avg(b)-avg(a)});
+return '<div class="tools"><input id="q" type="search" placeholder="Search titles" aria-label="Search titles" value="'+esc(S.q)+'"></div>'+(S.q.trim()?'':'<p class="sub" style="margin:-6px 0 12px">Showing popular titles. Search to find any anime.</p>')+'<div class="chips" style="margin-bottom:16px">'+gs.map(function(g){return '<button class="chip" data-g="'+esc(g)+'" aria-pressed="'+(S.g===g)+'">'+g+'</button>'}).join("")+'</div><div class="chips" style="margin:-4px 0 16px" role="group" aria-label="Sort titles">'+[["new","Newest"],["top","Top rated"],["az","A to Z"]].map(function(o){return '<button class="chip" data-so="'+o[0]+'" aria-pressed="'+(S.so===o[0])+'">'+o[1]+'</button>'}).join("")+'</div>'+(grid(list)||'<p class="empty">No titles match. Clear the search or pick another genre.</p>')}
 function counts(f,g,w){var b='<b style="color:var(--ink)">';return '<span class="cnts">'+'<button class="cnt" data-flist="followers|'+w+'">'+b+f+'</b> '+(f===1?"follower":"followers")+'</button><button class="cnt" data-flist="following|'+w+'">'+b+g+'</b> following</button></span>'}
 function fRow(x){var av='<div class="av" style="background:'+esc(x.col||"#1b1740")+'">'+avInner("",x.pc,"",x.name)+'</div>';
 return x.me?'<div class="frow">'+av+'<b>'+esc(x.name)+'</b><span class="sub">you</span></div>':'<button class="frow" data-user="'+x.id+'">'+av+'<b>'+esc(x.name)+'</b></button>'}
@@ -348,7 +354,7 @@ var prog=Object.keys(P.p).filter(function(i){return P.p[i]>0&&by(+i)}).sort(func
 var revs=P.rev.map(function(p){var a=by(p.id);if(!a)return'';var hid=p.sp&&(S.p[p.id]||0)<p.ep&&!S.rv[p.k];return '<div class="post"><div><p>'+(p.ep?'Episode '+p.ep+' of ':'')+'<button class="lnk" data-open="'+a.id+'">'+esc(a.t)+'</button>'+(p.s?' <b>'+p.s+'/10</b>':'')+'</p>'+(hid?'<p><button class="lnk" data-rv="'+p.k+'">Spoiler hidden. Show review</button></p>':(p.x?'<p>'+esc(p.x)+'</p>':''))+'<p class="t">'+ago(p.h)+'</p></div></div>'}).join("");
 document.getElementById("modal").innerHTML='<div class="overlay" data-close="1"><div class="sheet" role="dialog" aria-modal="true" aria-label="Profile of '+esc(P.name)+'">'+(pb?'<div style="height:84px;border-radius:12px;border:1px solid var(--edge);margin-bottom:10px;background:'+pb.v+'"></div>':'')+'<div style="display:flex;gap:14px;align-items:center;margin-bottom:10px"><div class="av" style="background:'+P.col+';width:64px;height:64px;font-size:28px;flex:none">'+avInner("",(P.eq||{}).pic,(P.eq||{}).icon,P.name)+'</div><div style="flex:1;min-width:0"><h3>'+esc(P.name)+'</h3><p class="sub" style="margin:4px 0 0">'+counts((P.followers||0)+(fol?1:0),P.following||0,P.id)+'</p></div><button class="btn'+(fol?' alt':'')+'" data-follow="'+P.id+'">'+(fol?"Following":"Follow")+'</button></div>'+(P.bio?'<p>'+esc(P.bio)+'</p>':'')+'<div class="stats">'+st(ids.length,"Rated")+st(ids.length?(tot/ids.length).toFixed(1):"–","Average score")+st(wn,"Titles watched")+'</div>'+(favs.length?'<h2 style="font-size:22px">Top favorites</h2><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:14px">'+favs.map(function(a){return '<button class="card" data-open="'+a.id+'" aria-label="Open '+esc(a.t)+'">'+poster(a)+'</button>'}).join("")+'</div>':'')+'<h2 style="font-size:22px">Rated</h2>'+(rated||'<p class="sub">No ratings yet.</p>')+'<h2 style="font-size:22px;margin-top:18px">Watching and watched</h2>'+(prog||'<p class="sub">Nothing watched yet.</p>')+'<h2 style="font-size:22px;margin-top:18px">Reviews</h2>'+(revs||'<p class="sub">No written reviews yet.</p>')+'<div class="row"><button class="btn alt" data-close="1">Close</button></div></div></div>';
 document.querySelector(".sheet .btn").focus()}
-function openUser(uid){api("GET","/users/"+uid).then(function(r){var rev=[],rr={},pp={};
+function openUser(uid){api("GET","/users/"+uid).then(function(r){return ensure([].concat((r.rated||[]).map(function(x){return x.anime_id}),(r.progress||[]).map(function(x){return x.anime_id}),(r.reviews||[]).map(function(x){return x.anime_id}),r.favorites||[])).then(function(){return r})}).then(function(r){var rev=[],rr={},pp={};
 r.rated.forEach(function(x){rr[x.anime_id]={s:x.score};if(x.review)rev.push({k:"u"+uid+"r"+x.anime_id,id:x.anime_id,s:x.score,x:x.review,h:(Date.now()-new Date(x.created_at))/36e5})});
 r.reviews.forEach(function(x){rev.push({k:"u"+uid+"e"+x.anime_id+"-"+x.episode,id:x.anime_id,ep:x.episode,sp:x.spoiler,s:x.score,x:x.review,h:(Date.now()-new Date(x.updated_at))/36e5})});
 r.progress.forEach(function(x){pp[x.anime_id]=x.episodes_watched});
@@ -384,7 +390,7 @@ var d=t.dataset;
 if(d.close&&ed&&e.target===t)return;
 if(d.close&&(t.classList.contains("btn")||e.target===t)){close();return}
 if(d.tab){S.tab=d.tab;render();window.scrollTo(0,0)}
-else if(d.g){S.g=d.g;render()}
+else if(d.g){var gg=d.g;S.g=gg;render();if(gg!=="All")api("GET","/anime?genre="+encodeURIComponent(gg)).then(function(rows){if(mergeA(rows)&&S.g===gg&&S.tab==="browse")render()}).catch(function(){})}
 else if(d.follow){var u=+d.follow,k=S.f.indexOf(u);if(k>=0)S.f.splice(k,1);else S.f.push(u);save();render();if(viewU)userSheet(viewU);toast(k>=0?"Unfollowed":"Following")}
 else if(d.ff){S.ff=d.ff;render()}
 else if(d.av){S.av=d.av;save();render()}
@@ -423,7 +429,7 @@ else if(d.clear){delete S.r[cur.id];save();close();render();toast("Rating remove
 });
 document.addEventListener("input",function(e){
 if(ed){if(e.target.id==="edb"){ed.bio=e.target.value.slice(0,160);document.getElementById("edc").textContent=ed.bio.length+"/160";edPv();return}if(e.target.id==="edn"){ed.name=e.target.value.slice(0,20);edPv();return}if(e.target.id==="avc"){ed.av=e.target.value;edPv();edAv();return}}
-if(e.target.id==="q"){S.q=e.target.value;var p=e.target.selectionStart;render();var q=document.getElementById("q");q.focus();q.setSelectionRange(p,p)}
+if(e.target.id==="q"){S.q=e.target.value;refreshBrowse();clearTimeout(qT);qT=setTimeout(searchServer,350)}
 if(e.target.id==="erv"&&cur){var ev=S.ev[cur.id]||(S.ev[cur.id]={}),tx=e.target.value.slice(0,400);if(tx.trim()){ev[epSel]=tx;S.et[cur.id+"-"+epSel]=Date.now()}else delete ev[epSel];save()}
 if(e.target.id==="bio"){S.bio=e.target.value.slice(0,160);save()}
 if(e.target.id==="nm"){S.name=e.target.value.trim()||"you";save();document.getElementById("hi").textContent="Signed in as "+S.name}
@@ -462,7 +468,8 @@ function afterPay(){if(!/[?&]paid=1/.test(location.search))return;history.replac
 function boot(){
 if(!TOKEN){authView();return}
 Promise.all([api("GET","/anime"),api("GET","/feed"),api("GET","/me"),api("GET","/shop")]).then(function(x){
-A=x[0].map(function(a){return{id:a.id,t:a.title,y:a.year||"",g:a.genres||[],e:a.episodes||1,c:cols(a.id),a:+a.avg_score||0,n:a.n||0,d:a.synopsis||"",img:a.poster_url||""}});
+A=x[0].map(mapA);var m0=x[2]||{},need=Object.keys(m0.r||{}).concat(m0.w||[],Object.keys(m0.p||{}),Object.keys(m0.er||{}),m0.favorites||[],(x[1]||[]).map(function(r){return r.anime_id}));
+return ensure(need).then(function(){return x})}).then(function(x){
 var me=x[2];S.me=me.id;S.name=me.name;S.r=me.r;S.w=me.w;S.p=me.p;S.er=me.er;S.ev=me.ev;S.sp=me.sp;S.et=me.et;S.f=me.f;S.bio=me.bio||"";S.av=me.color||"#1b1740";S.fav=me.favorites||[];S.fc=me.followers||0;S.own=me.own||[];S.eq=nq(me.eq);var cat=x[3];SHOP.forEach(function(i){if(cat.items[i.id]!=null)i.p=cat.items[i.id]/100});BUNDLES.forEach(function(b){if(cat.bundles[b.id]!=null)b.p=cat.bundles[b.id]/100});
 U={};SEED=[];
 x[1].forEach(function(r){if(r.user_id===me.id||!by(r.anime_id))return;U[r.user_id]=U[r.user_id]||[r.name,r.color||"#1b1740"];SEED.push({u:r.user_id,ic:r.icon,pc:r.pic||r.icon,id:r.anime_id,ep:r.episode,sp:r.spoiler,s:r.score,x:r.review,h:(Date.now()-new Date(r.created_at))/36e5})});
