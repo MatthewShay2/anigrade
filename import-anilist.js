@@ -1,6 +1,7 @@
 // Adds real cover art (and optionally more titles) from AniList.
 //   DATABASE_URL=... node import-anilist.js covers     fill poster_url for titles already in your database
-//   DATABASE_URL=... node import-anilist.js top 1000   import the 1000 most popular titles (up to 5000)
+//   DATABASE_URL=... node import-anilist.js top 1000   import the 1000 most popular titles
+//   DATABASE_URL=... node import-anilist.js top all     import every non-adult title on AniList (about 20,000; takes ~10 minutes)
 // Needs Node 18+ and network access. Cover images stay hosted by AniList; the database stores only their URLs.
 const { Pool } = require("pg");
 const db = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -52,22 +53,25 @@ async function save(m) {
   return true;
 }
 
-// Imports the most popular titles, 50 per request, up to n (max 5000).
+// Imports titles from most to least popular, 50 per request. n is a number, or Infinity for the whole catalog.
 async function top(n) {
-  let added = 0;
+  let added = 0, finished = true;
+  await db.query("create table if not exists app_meta (key text primary key, value text)");
   for (let page = 1; (page - 1) * 50 < n; page++) {
-    const { Page } = await gql(`query($p:Int){ Page(page:$p, perPage:50){ pageInfo{ hasNextPage } media(type:ANIME, sort:POPULARITY_DESC){ ${FIELDS} } } }`, { p: page });
+    const { Page } = await gql(`query($p:Int){ Page(page:$p, perPage:50){ pageInfo{ hasNextPage } media(type:ANIME, isAdult:false, sort:POPULARITY_DESC){ ${FIELDS} } } }`, { p: page });
     for (const m of Page.media) if (await save(m)) added++;
     console.log("page", page, "done, added so far:", added);
     if (!Page.pageInfo.hasNextPage) break;
     await sleep(1200); // stay under AniList's rate limit
   }
+  if (n === Infinity) await db.query("insert into app_meta(key,value) values('catalog_full','1') on conflict (key) do nothing");
+  console.log("Import finished. Added", added, "titles.");
 }
 
 (async () => {
   const [mode, arg] = process.argv.slice(2);
   if (mode === "covers") await covers();
-  else if (mode === "top") await top(Math.min(+arg || 1000, 5000));
+  else if (mode === "top") await top(arg === "all" ? Infinity : Math.min(+arg || 1000, 100000));
   else console.log("Usage: node import-anilist.js covers | top <n>");
   await db.end();
 })().catch((e) => { console.error(e.message); process.exit(1); });

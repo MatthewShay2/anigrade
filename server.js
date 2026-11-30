@@ -216,7 +216,7 @@ async function searchAniList(q) {
   try {
     const res = await fetch("https://graphql.anilist.co", { method: "POST", signal: ctl.signal,
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query: `query($s:String){ Page(perPage:10){ media(search:$s, type:ANIME, sort:SEARCH_MATCH){ ${ANILIST_FIELDS} } } }`, variables: { s: q } }) });
+      body: JSON.stringify({ query: `query($s:String){ Page(perPage:10){ media(search:$s, type:ANIME, isAdult:false, sort:SEARCH_MATCH){ ${ANILIST_FIELDS} } } }`, variables: { s: q } }) });
     if (!res.ok) return;
     const json = await res.json();
     for (const m of (json.data && json.data.Page.media) || []) await saveMedia(m);
@@ -356,8 +356,9 @@ async function setup() {
   if (rows[0].t) {
     // Existing database: add the catalog columns if they are new, and fill the catalog if it is still small.
     await db.query("alter table anime add column if not exists alt_title text; alter table anime add column if not exists popularity int");
-    const c = await db.query("select count(*)::int as n from anime");
-    return c.rows[0].n < 500;
+    await db.query("create table if not exists app_meta (key text primary key, value text)");
+    const done = await db.query("select 1 from app_meta where key='catalog_full'");
+    return !done.rowCount; // the full import writes this marker when it finishes; until then, try again on each start
   }
   await db.query(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
   await db.query(fs.readFileSync(path.join(__dirname, "seed.sql"), "utf8"));
@@ -365,8 +366,8 @@ async function setup() {
   return true;
 }
 function importCovers() {
-  const { execFile } = require("child_process"), run = (args) => new Promise((r) => execFile(process.execPath, ["import-anilist.js", ...args], { cwd: __dirname, env: process.env, timeout: 600000 }, (e, out) => { console.log(out || (e && e.message)); r(); }));
-  run(["top", "1000"]).then(() => run(["covers"])); // best effort: the app works without covers
+  const { execFile } = require("child_process"), run = (args) => new Promise((r) => execFile(process.execPath, ["import-anilist.js", ...args], { cwd: __dirname, env: process.env, timeout: 3600000 }, (e, out) => { console.log(out || (e && e.message)); r(); }));
+  run(["top", "all"]).then(() => run(["covers"])); // best effort: the app works without covers
 }
 setup().then((fresh) => {
   app.listen(process.env.PORT || 3000, () => console.log("AniGrade API running"));
