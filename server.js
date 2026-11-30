@@ -46,7 +46,9 @@ app.post("/stripe/webhook", express.raw({ type: "application/json" }), async (re
 app.get("/healthz", (req, res) => res.send("ok")); // lets the host check the app is alive
 app.use(express.json({ limit: "20kb" }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120 }));
-app.use(express.static(path.join(__dirname, "public")));
+// The page itself is one file next to this one. Only that file is served (never the rest of the folder).
+const PAGE = path.join(__dirname, "index.html");
+app.get(["/", "/index.html"], (req, res) => res.sendFile(PAGE, (err) => { if (err) res.status(500).type("text").send("AniGrade is running, but index.html is missing from the repository. Upload index.html next to server.js and redeploy."); }));
 
 const wrap = (fn) => (req, res) => fn(req, res).catch((e) => { console.error(e); res.status(500).json({ error: "Server error" }); });
 const sign = (u) => jwt.sign({ id: u.id, name: u.name }, SECRET, { expiresIn: "30d" });
@@ -303,16 +305,22 @@ app.get("/trending", wrap(async (req, res) => {
 
 // First start on an empty database: create the tables, add the starter titles, then fetch cover art in the background.
 async function setup() {
-  const { rows } = await db.query("select to_regclass('public.users') as t");
-  if (rows[0].t) return false;
   const fs = require("fs");
+  for (const f of ["index.html", "schema.sql", "seed.sql", "catalog.js", "import-anilist.js"])
+    if (!fs.existsSync(path.join(__dirname, f))) console.error("MISSING FILE: " + f + " (upload it next to server.js)");
+  const { rows } = await db.query("select to_regclass('public.users') as t");
+  if (rows[0].t) {
+    // Existing database: fetch covers again if an earlier attempt never worked.
+    const c = await db.query("select count(*)::int as n from anime where poster_url is not null");
+    return c.rows[0].n === 0;
+  }
   await db.query(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
   await db.query(fs.readFileSync(path.join(__dirname, "seed.sql"), "utf8"));
   console.log("Database created and seeded");
   return true;
 }
 function importCovers() {
-  const { execFile } = require("child_process"), run = (args) => new Promise((r) => execFile(process.execPath, ["scripts/import-anilist.js", ...args], { cwd: __dirname, env: process.env, timeout: 600000 }, (e, out) => { console.log(out || (e && e.message)); r(); }));
+  const { execFile } = require("child_process"), run = (args) => new Promise((r) => execFile(process.execPath, ["import-anilist.js", ...args], { cwd: __dirname, env: process.env, timeout: 600000 }, (e, out) => { console.log(out || (e && e.message)); r(); }));
   run(["top", "50"]).then(() => run(["covers"])); // best effort: the app works without covers
 }
 setup().then((fresh) => {

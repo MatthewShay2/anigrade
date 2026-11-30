@@ -1,6 +1,6 @@
 // Adds real cover art (and optionally more titles) from AniList.
-//   DATABASE_URL=... node scripts/import-anilist.js covers     fill poster_url for titles already in your database
-//   DATABASE_URL=... node scripts/import-anilist.js top 50     import the 50 most popular titles (max 50 per run)
+//   DATABASE_URL=... node import-anilist.js covers     fill poster_url for titles already in your database
+//   DATABASE_URL=... node import-anilist.js top 50     import the 50 most popular titles (max 50 per run)
 // Needs Node 18+ and network access. Cover images stay hosted by AniList; the database stores only their URLs.
 const { Pool } = require("pg");
 const db = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -50,6 +50,6 @@ async function top(n) {
   const [mode, arg] = process.argv.slice(2);
   if (mode === "covers") await covers();
   else if (mode === "top") await top(Math.min(+arg || 50, 50));
-  else console.log("Usage: node scripts/import-anilist.js covers | top <n>");
+  else console.log("Usage: node import-anilist.js covers | top <n>");
   await db.end();
 })().catch((e) => { console.error(e.message); process.exit(1); });
